@@ -107,6 +107,7 @@ func filterCommand(cmd *cobra.Command, args []string) {
 					tq.Download,
 					getTransferManifestOperationRemote("download", cfg.Remote()),
 					cfg.Remote(),
+					cfg,
 					tq.RemoteRef(fetchRemoteRef()),
 					tq.WithBatchSize(cfg.TransferBatchSize()),
 				)

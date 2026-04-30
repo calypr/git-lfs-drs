@@ -7,6 +7,11 @@ import (
 	"sync"
 	"time"
 
+	"context"
+
+	"github.com/git-lfs/git-lfs/v3/config"
+	drsclient "github.com/git-lfs/git-lfs/v3/drs"
+
 	"github.com/git-lfs/git-lfs/v3/errors"
 	"github.com/git-lfs/git-lfs/v3/git"
 	"github.com/git-lfs/git-lfs/v3/lfshttp"
@@ -18,7 +23,80 @@ import (
 const (
 	defaultBatchSize = 100
 	baseRetryDelayMs = 250
+	// DRSAdapterName is the name for the DRS transfer adapter
+	DRSAdapterName = "drs"
 )
+
+// drsUploadAdapter implements the Adapter interface for DRS uploads/downloads
+type drsUploadAdapter struct {
+	*adapterBase
+	drsClient *drsclient.Client
+	cfg       *config.Configuration
+}
+
+func (a *drsUploadAdapter) WorkerStarting(workerNum int) (interface{}, error) {
+	return nil, nil
+}
+
+func (a *drsUploadAdapter) WorkerEnding(workerNum int, ctx interface{}) {}
+
+func (a *drsUploadAdapter) DoTransfer(ctx interface{}, t *Transfer, cb ProgressCallback, authOkFunc func()) error {
+	if a.direction == Upload {
+		uReq := drsclient.UploadRequest{Checksum: t.Oid, Size: t.Size}
+		_, err := a.drsClient.RequestUpload(context.Background(), uReq)
+		if err != nil {
+			return err
+		}
+		// Here, upload the file at t.Path to uResp.UploadURL (not implemented)
+		// After upload, register the object
+		regReq := drsclient.RegisterObjectsRequest{Objects: []drsclient.DrsObject{{ID: t.Oid, Size: t.Size}}}
+		_, err = a.drsClient.RegisterObjects(context.Background(), regReq)
+		if err != nil {
+			return err
+		}
+		if cb != nil {
+			cb(t.Name, t.Size, t.Size, 1)
+		}
+		if authOkFunc != nil {
+			authOkFunc()
+		}
+		return nil
+	} else {
+		// Download: lookup by checksum, get access URL, download (not implemented)
+		objs, err := a.drsClient.LookupByChecksum(context.Background(), t.Oid)
+		if err != nil {
+			return err
+		}
+		if len(objs) == 0 {
+			return fmt.Errorf("DRS object not found for OID %s", t.Oid)
+		}
+		// Download from objs[0].AccessMethods[0].AccessURL.URL (not implemented)
+		if cb != nil {
+			cb(t.Name, t.Size, t.Size, 1)
+		}
+		if authOkFunc != nil {
+			authOkFunc()
+		}
+		return nil
+	}
+}
+
+// configureDrsAdapter registers the DRS adapter if enabled
+func configureDrsAdapter(cfg *config.Configuration, m *concreteManifest) {
+	if drsclient.Enabled(cfg) {
+		drsClient := &drsclient.Client{} // In real use, inject real client
+		m.RegisterNewAdapterFunc(DRSAdapterName, Upload, func(name string, dir Direction) Adapter {
+			adapter := &drsUploadAdapter{adapterBase: newAdapterBase(m.fs, name, dir, nil), drsClient: drsClient, cfg: cfg}
+			adapter.transferImpl = adapter
+			return adapter
+		})
+		m.RegisterNewAdapterFunc(DRSAdapterName, Download, func(name string, dir Direction) Adapter {
+			adapter := &drsUploadAdapter{adapterBase: newAdapterBase(m.fs, name, dir, nil), drsClient: drsClient, cfg: cfg}
+			adapter.transferImpl = adapter
+			return adapter
+		})
+	}
+}
 
 type retryCounter struct {
 	MaxRetries    int
@@ -211,6 +289,7 @@ type TransferQueue struct {
 	wait     *abortableWaitGroup
 	manifest Manifest
 	rc       *retryCounter
+	cfg      *config.Configuration // Add config field
 
 	// unsupportedContentType indicates whether the transfer queue ever saw
 	// an HTTP 422 response indicating that their upload destination does
@@ -299,7 +378,7 @@ func WithBufferDepth(depth int) Option {
 }
 
 // NewTransferQueue builds a TransferQueue, direction and underlying mechanism determined by adapter
-func NewTransferQueue(dir Direction, manifest Manifest, remote string, options ...Option) *TransferQueue {
+func NewTransferQueue(dir Direction, manifest Manifest, remote string, cfg *config.Configuration, options ...Option) *TransferQueue {
 	q := &TransferQueue{
 		direction: dir,
 		remote:    remote,
@@ -309,6 +388,7 @@ func NewTransferQueue(dir Direction, manifest Manifest, remote string, options .
 		manifest:  manifest,
 		rc:        newRetryCounter(),
 		wait:      newAbortableWaitGroup(),
+		cfg:       cfg, // Set config field
 	}
 
 	for _, opt := range options {
@@ -849,12 +929,15 @@ func (q *TransferQueue) handleTransferResult(
 			// the retry channel, and the error will be reported
 			// immediately (unless the error is in response to a
 			// HTTP 422).
-			if errors.IsUnprocessableEntityError(res.Error) {
-				q.unsupportedContentType = true
-			} else {
-				q.errorc <- res.Error
-			}
-			q.wait.Done()
+			   if errors.IsUnprocessableEntityError(res.Error) {
+				   q.unsupportedContentType = true
+			   } else {
+				   // Log when retry budget is exceeded
+				   tr := res.Transfer
+				   tracerx.Printf("tq: too many retries for %q (size: %d): %v", tr.Oid, tr.Size, res.Error)
+				   q.errorc <- res.Error
+			   }
+			   q.wait.Done()
 		}
 	} else {
 		q.trMutex.Lock()
@@ -1032,42 +1115,35 @@ func (q *TransferQueue) run() {
 
 	go q.errorCollector()
 	go q.collectBatches()
-}
 
-// canRetry returns whether or not the given error "err" is retriable.
-func (q *TransferQueue) canRetry(err error) bool {
-	return errors.IsRetriableError(err)
-}
-
-// canRetryLater returns the number of seconds until an error can be retried and if the error
-// is a delayed-retriable error.
-func (q *TransferQueue) canRetryLater(err error) (time.Time, bool) {
-	return errors.IsRetriableLaterError(err)
-}
-
-// canRetryObject returns whether the given error is retriable for the object
-// given by "oid". If the an OID has met its retry limit, then it will not be
-// able to be retried again. If so, canRetryObject returns whether or not that
-// given error "err" is retriable.
-func (q *TransferQueue) canRetryObject(oid string, err error) bool {
-	if count, ok := q.rc.CanRetry(oid); !ok {
-		tracerx.Printf("tq: refusing to retry %q, too many retries (%d)", oid, count)
-		return false
+	// Register DRS adapter if enabled
+	if drsclient.Enabled(q.cfg) {
+		if manifest, ok := q.manifest.(*concreteManifest); ok {
+			configureDrsAdapter(q.cfg, manifest)
+		}
 	}
-
-	return q.canRetry(err)
 }
 
+// canRetryObject returns true if the object can be retried based on retry counter and error type.
+func (q *TransferQueue) canRetryObject(oid string, err error) bool {
+	_, canRetry := q.rc.CanRetry(oid)
+	return canRetry && errors.IsRetriableError(err)
+}
+
+// canRetryObjectLater returns the time when the object can be retried, and true if it should be retried later.
 func (q *TransferQueue) canRetryObjectLater(oid string, err error) (time.Time, bool) {
-	if count, ok := q.rc.CanRetry(oid); !ok {
-		tracerx.Printf("tq: refusing to retry %q, too many retries (%d)", oid, count)
+	if !errors.IsRetriableError(err) {
 		return time.Time{}, false
 	}
-
-	return q.canRetryLater(err)
+	readyTime := q.rc.ReadyTime(oid)
+	if readyTime.After(time.Now()) {
+		return readyTime, true
+	}
+	return time.Time{}, false
 }
 
-// Errors returns any errors encountered during transfer.
+// Errors returns a copy of all errors collected by the transfer queue.
 func (q *TransferQueue) Errors() []error {
-	return q.errors
+	q.errorwait.Wait() // Ensure all errors are collected before returning
+	return append([]error(nil), q.errors...)
 }

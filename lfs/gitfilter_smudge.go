@@ -107,7 +107,7 @@ func (f *GitFilter) downloadFile(writer io.Writer, ptr *Pointer, workingfile, me
 	// Either way, forward it into the *tq.TransferQueue so that updates are
 	// sent over correctly.
 
-	q := tq.NewTransferQueue(tq.Download, manifest, f.cfg.Remote(),
+	q := tq.NewTransferQueue(tq.Download, manifest, f.cfg.Remote(), f.cfg,
 		tq.WithProgressCallback(cb),
 		tq.RemoteRef(f.RemoteRef()),
 		tq.WithBatchSize(f.cfg.TransferBatchSize()),
@@ -130,7 +130,7 @@ func (f *GitFilter) downloadFileFallBack(writer io.Writer, ptr *Pointer, working
 	// otherwise this function will again search for a valid remote as fallback.
 	remotes := f.cfg.Remotes()
 	for index, remote := range remotes {
-		q := tq.NewTransferQueue(tq.Download, manifest, remote,
+		q := tq.NewTransferQueue(tq.Download, manifest, remote, f.cfg,
 			tq.WithProgressCallback(cb),
 			tq.RemoteRef(f.RemoteRef()),
 			tq.WithBatchSize(f.cfg.TransferBatchSize()),
