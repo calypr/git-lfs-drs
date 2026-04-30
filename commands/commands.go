@@ -123,7 +123,7 @@ func newDownloadCheckQueue(manifest tq.Manifest, remote string, options ...tq.Op
 
 // newDownloadQueue builds a DownloadQueue, allowing concurrent downloads.
 func newDownloadQueue(manifest tq.Manifest, remote string, options ...tq.Option) *tq.TransferQueue {
-	return tq.NewTransferQueue(tq.Download, manifest, remote, append(options,
+	return tq.NewTransferQueue(tq.Download, manifest, remote, cfg, append(options,
 		tq.RemoteRef(fetchRemoteRef()),
 		tq.WithBatchSize(cfg.TransferBatchSize()),
 	)...)

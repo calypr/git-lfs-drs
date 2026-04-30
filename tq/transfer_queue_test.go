@@ -76,14 +76,14 @@ func TestRetryCounterLimitsDelay(t *testing.T) {
 
 func TestBatchSizeReturnsBatchSize(t *testing.T) {
 	q := NewTransferQueue(
-		Upload, NewManifest(nil, nil, "", ""), "origin", WithBatchSize(3))
+		Upload, NewManifest(nil, nil, "", ""), "origin", nil, WithBatchSize(3))
 
 	assert.Equal(t, 3, q.BatchSize())
 }
 
 func TestUseAdapterReusesWhenNameMatches(t *testing.T) {
 	q := NewTransferQueue(
-		Download, NewManifest(nil, nil, "", ""), "origin")
+		Download, NewManifest(nil, nil, "", ""), "origin", nil)
 
 	// Set an initial adapter.
 	q.useAdapter("basic")
@@ -98,7 +98,7 @@ func TestUseAdapterReusesWhenNameMatches(t *testing.T) {
 
 func TestUseAdapterReusesWhenNameIsEmpty(t *testing.T) {
 	q := NewTransferQueue(
-		Download, NewManifest(nil, nil, "", ""), "origin")
+		Download, NewManifest(nil, nil, "", ""), "origin", nil)
 
 	q.useAdapter("basic")
 	first := q.adapter
@@ -112,7 +112,7 @@ func TestUseAdapterReusesWhenNameIsEmpty(t *testing.T) {
 
 func TestUseAdapterSwitchesFromNonDefaultWhenNameIsEmpty(t *testing.T) {
 	q := NewTransferQueue(
-		Download, NewManifest(nil, nil, "", ""), "origin")
+		Download, NewManifest(nil, nil, "", ""), "origin", nil)
 
 	q.useAdapter("ssh")
 	first := q.adapter
@@ -128,7 +128,7 @@ func TestUseAdapterSwitchesFromNonDefaultWhenNameIsEmpty(t *testing.T) {
 
 func TestUseAdapterSwitchesWhenNameDiffers(t *testing.T) {
 	q := NewTransferQueue(
-		Download, NewManifest(nil, nil, "", ""), "origin")
+		Download, NewManifest(nil, nil, "", ""), "origin", nil)
 
 	q.useAdapter("basic")
 	first := q.adapter

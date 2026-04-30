@@ -198,7 +198,7 @@ func buildTestData(repo *t.Repo, manifest tq.Manifest) (oidsExist, oidsMissing [
 	outputs := repo.AddCommits([]*t.CommitInput{&commit})
 
 	// now upload
-	uploadQueue := tq.NewTransferQueue(tq.Upload, manifest, "origin", tq.WithProgress(meter))
+	uploadQueue := tq.NewTransferQueue(tq.Upload, manifest, "origin", repo.Configuration(), tq.WithProgress(meter))
 	for _, f := range outputs[0].Files {
 		oidsExist = append(oidsExist, TestObject{Oid: f.Oid, Size: f.Size})
 
